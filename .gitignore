@@ -17,7 +17,7 @@ target/
 !.env.example
 
 # Local database files
-data/
+/repairtrace-backend/data/
 *.db
 *.mv.db
 *.trace.db
