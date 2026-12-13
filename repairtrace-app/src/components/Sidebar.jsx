@@ -6,6 +6,7 @@ import {
   PlusCircle,
   RotateCcw,
   ShieldAlert,
+  Sparkles,
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, setActiveTab, onResetDemo }) {
@@ -24,6 +25,11 @@ export default function Sidebar({ activeTab, setActiveTab, onResetDemo }) {
       id: 'report',
       label: 'Citizen Report',
       icon: PlusCircle,
+    },
+    {
+      id: 'ai',
+      label: 'RepairTrace AI',
+      icon: Sparkles,
     },
   ];
 

@@ -6,6 +6,7 @@ import IncidentList from './pages/IncidentList';
 import ReportForm from './pages/ReportForm';
 import IncidentDetail from './pages/IncidentDetail';
 import { INITIAL_INCIDENTS } from './data/initialIncidents';
+import AIAssistant from './pages/AIAssistant';
 
 const API_BASE = `${import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080'}/api/incidents`;
 const STORAGE_KEY = 'repairtrace_pune_pcmc_leaflet_v4';
@@ -249,6 +250,7 @@ export default function App() {
               onLogRecurrence={handleLogRecurrence}
             />
           )}
+          {activeTab === 'ai' && <AIAssistant />}
         </main>
       </div>
     </div>
