@@ -7,8 +7,24 @@ import {
   MapPin,
   Send,
   Sparkles,
+  Zap,
 } from 'lucide-react';
 import { PRESET_LOCATIONS, SAMPLE_PHOTOS } from '../data/initialIncidents';
+
+function haversineMeters(lat1, lon1, lat2, lon2) {
+  if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return Infinity;
+  const R = 6371000;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 export default function ReportForm({ incidents, onSubmitReport }) {
   const [category, setCategory] = useState('Road Surface');
@@ -27,11 +43,34 @@ export default function ReportForm({ incidents, onSubmitReport }) {
     ? customLocation.trim()
     : selectedPreset;
 
-  const matchedIncident = incidents.find(
-    (inc) =>
-      inc.location.trim().toLowerCase() === activeLocation.toLowerCase() &&
-      activeLocation.length > 0
-  );
+  const presetObj = !useCustomLocation
+    ? PRESET_LOCATIONS.find((p) => p.label === selectedPreset)
+    : null;
+
+  // Match by exact name OR within 40m Haversine radius
+  const matchedIncident = incidents.find((inc) => {
+    if (!activeLocation) return false;
+    const nameMatch =
+      inc.location.trim().toLowerCase() === activeLocation.toLowerCase();
+    const spatialMatch =
+      presetObj &&
+      haversineMeters(presetObj.lat, presetObj.lng, inc.lat, inc.lng) <= 40;
+    return nameMatch || spatialMatch;
+  });
+
+  const handleQuickJudgeDemo = () => {
+    const wakadPreset =
+      PRESET_LOCATIONS.find((p) =>
+        p.label.toLowerCase().includes('wakad')
+      ) || PRESET_LOCATIONS[0];
+    setUseCustomLocation(false);
+    setSelectedPreset(wakadPreset.label);
+    setCategory('Road Surface');
+    setPhotoPreview(SAMPLE_PHOTOS.pothole_damage);
+    setDescription(
+      'Bitumen patch from previous repair washed out again after heavy traffic; deep pothole re-exposed near bridge approach.'
+    );
+  };
 
   const handleImageUpload = (e) => {
     const file = e.target.files?.[0];
@@ -58,9 +97,6 @@ export default function ReportForm({ incidents, onSubmitReport }) {
     e.preventDefault();
     if (!activeLocation) return;
 
-    const presetObj = PRESET_LOCATIONS.find((p) => p.label === activeLocation);
-
-    // Real Pune / PCMC lat-lng coordinates when custom address is entered
     const defaultLat =
       customMunicipality === 'PCMC'
         ? 18.618 + (Math.random() - 0.5) * 0.04
@@ -92,14 +128,25 @@ export default function ReportForm({ incidents, onSubmitReport }) {
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
-      <div>
-        <h1 className="text-xl font-bold tracking-tight text-white">
-          Pune & PCMC Citizen Damage Intake
-        </h1>
-        <p className="mt-1 text-xs text-slate-400">
-          Upload photographic evidence. RepairTrace checks PMC & PCMC spatial
-          history before minting a new Incident ID.
-        </p>
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-white">
+            Pune & PCMC Citizen Damage Intake
+          </h1>
+          <p className="mt-1 text-xs text-slate-400">
+            Upload photographic evidence. RepairTrace checks 40m PMC & PCMC
+            spatial history before minting a new Asset ID.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleQuickJudgeDemo}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/15 px-3 py-2 text-xs font-bold text-amber-300 transition hover:bg-amber-400 hover:text-slate-950"
+        >
+          <Zap className="h-3.5 w-3.5" />
+          Auto-Fill Recurrence Test
+        </button>
       </div>
 
       {matchedIncident ? (
@@ -111,7 +158,7 @@ export default function ReportForm({ incidents, onSubmitReport }) {
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-rose-300">
-                  Prior History Detected at This Location!
+                  40m Spatial Match: Prior Asset History Detected!
                 </span>
                 <span className="rounded bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-bold text-rose-300">
                   {matchedIncident.municipality} • {matchedIncident.id}
@@ -124,8 +171,8 @@ export default function ReportForm({ incidents, onSubmitReport }) {
                 <strong>
                   {matchedIncident.recurrenceCount} prior recurrence(s)
                 </strong>
-                . Submitting will link directly to{' '}
-                <strong>{matchedIncident.id}</strong> and flag a repeat failure
+                . Submitting links directly to{' '}
+                <strong>{matchedIncident.id}</strong> and flags a repeat failure
                 instead of creating a duplicate ticket.
               </p>
             </div>
@@ -135,9 +182,9 @@ export default function ReportForm({ incidents, onSubmitReport }) {
         <div className="flex items-center gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-300">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
           <span>
-            <strong>New GPS Asset Coordinate:</strong> No prior incidents on
-            file at this spot. Submitting will mint a permanent Incident ID and
-            drop a live pin on the Pune/PCMC map.
+            <strong>New GPS Asset Coordinate:</strong> No prior incidents within
+            40m. Submitting will mint a permanent Incident ID and drop a live
+            pin on the Pune/PCMC map.
           </span>
         </div>
       )}
@@ -207,8 +254,9 @@ export default function ReportForm({ incidents, onSubmitReport }) {
               </div>
               <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
                 <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                Select <strong>Wakad Bridge Junction (Bhujbal Chowk)</strong> or{' '}
-                <strong>FC Road</strong> to demonstrate live recurrence linking.
+                Click <strong>Auto-Fill Recurrence Test</strong> above or select{' '}
+                <strong>Wakad Bridge Junction (Bhujbal Chowk)</strong> to
+                demonstrate live 40m recurrence linking.
               </p>
             </div>
           ) : (

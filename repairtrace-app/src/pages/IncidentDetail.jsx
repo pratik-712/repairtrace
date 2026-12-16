@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Calendar,
+  Camera,
   CheckCircle2,
   FileText,
   MapPin,
@@ -27,6 +28,16 @@ export default function IncidentDetail({
 
   if (!incident) return null;
 
+  const handlePhotoUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setPhotoChoice(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleActionSubmit = (e) => {
     e.preventDefault();
     if (actionMode === 'REPAIR') {
@@ -44,7 +55,7 @@ export default function IncidentDetail({
         notes:
           notes.trim() ||
           'Damage reappeared at exact repaired coordinates. Linked to permanent history.',
-        photoUrl: SAMPLE_PHOTOS.pothole_damage,
+        photoUrl: photoChoice,
       });
     }
     setNotes('');
@@ -121,9 +132,16 @@ export default function IncidentDetail({
               incident.recurrenceCount > 0 ? 'text-rose-400' : 'text-amber-400'
             }`}
           />
-          <div>
-            <span className="font-bold">Infrastructure Memory Insight: </span>
-            {incident.insightFlag}
+          <div className="space-y-1">
+            <div>
+              <span className="font-bold">Spring AI Infrastructure Audit: </span>
+              {incident.insightFlag}
+            </div>
+            <div className="text-[11px] opacity-90">
+              {incident.recurrenceCount > 0
+                ? `मराठी नागरी सूचना (${incident.municipality}): या ठिकाणी दुरुस्तीनंतर पुन्हा ${incident.recurrenceCount} वेळा बिघाड नोंदवला गेला आहे — कंत्राटदार कामाची तपासणी आवश्यक.`
+                : `मराठी नागरी सूचना (${incident.municipality}): या मालमत्तेचा कायमस्वरूपी डिजिटल इतिहास नोंदवला गेला आहे.`}
+            </div>
           </div>
         </div>
       </div>
@@ -280,9 +298,21 @@ export default function IncidentDetail({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-300">
-                  Verification Photo Evidence
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-slate-300">
+                    Verification Photo Evidence
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-amber-400 hover:underline">
+                    <Camera className="h-3 w-3" />
+                    Upload Photo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePhotoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
                 <img
                   src={photoChoice}
                   alt="Verification evidence"
