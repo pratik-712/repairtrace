@@ -19,6 +19,7 @@ export default function IncidentDetail({
   onLogRepair,
   onLogRecurrence,
 }) {
+  const [lang, setLang] = useState('EN');
   const [actionMode, setActionMode] = useState('REPAIR');
   const [crewOrActor, setCrewOrActor] = useState(
     `${incident?.municipality || 'PMC'} Road Maintenance Unit`
@@ -121,28 +122,46 @@ export default function IncidentDetail({
         </div>
 
         <div
-          className={`mt-4 flex items-start gap-3 rounded-lg p-3.5 text-xs ${
+          className={`mt-4 flex items-start justify-between gap-3 rounded-lg p-3.5 text-xs ${
             incident.recurrenceCount > 0
               ? 'border border-rose-500/30 bg-rose-500/10 text-rose-200'
               : 'border border-slate-800 bg-[#101318] text-slate-300'
           }`}
         >
-          <ShieldAlert
-            className={`mt-0.5 h-4 w-4 shrink-0 ${
-              incident.recurrenceCount > 0 ? 'text-rose-400' : 'text-amber-400'
-            }`}
-          />
-          <div className="space-y-1">
+          <div className="flex items-start gap-3">
+            <ShieldAlert
+              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                incident.recurrenceCount > 0 ? 'text-rose-400' : 'text-amber-400'
+              }`}
+            />
             <div>
-              <span className="font-bold">Spring AI Infrastructure Audit: </span>
-              {incident.insightFlag}
-            </div>
-            <div className="text-[11px] opacity-90">
-              {incident.recurrenceCount > 0
-                ? `मराठी नागरी सूचना (${incident.municipality}): या ठिकाणी दुरुस्तीनंतर पुन्हा ${incident.recurrenceCount} वेळा बिघाड नोंदवला गेला आहे — कंत्राटदार कामाची तपासणी आवश्यक.`
-                : `मराठी नागरी सूचना (${incident.municipality}): या मालमत्तेचा कायमस्वरूपी डिजिटल इतिहास नोंदवला गेला आहे.`}
+              {lang === 'EN' ? (
+                <>
+                  <span className="font-bold">
+                    Spring AI Infrastructure Audit:{' '}
+                  </span>
+                  {incident.insightFlag}
+                </>
+              ) : (
+                <>
+                  <span className="font-bold">
+                    मराठी नागरी लेखापरीक्षण ({incident.municipality}):{' '}
+                  </span>
+                  {incident.recurrenceCount > 0
+                    ? `या ठिकाणी दुरुस्तीनंतर पुन्हा ${incident.recurrenceCount} वेळा बिघाड नोंदवला गेला आहे — कंत्राटदार कामाची तपासणी आवश्यक.`
+                    : 'या मालमत्तेचा कायमस्वरूपी डिजिटल इतिहास नोंदवला गेला आहे.'}
+                </>
+              )}
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setLang(lang === 'EN' ? 'MR' : 'EN')}
+            className="shrink-0 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-amber-400 transition hover:border-amber-400"
+          >
+            {lang === 'EN' ? 'मराठी' : 'English'}
+          </button>
         </div>
       </div>
 
