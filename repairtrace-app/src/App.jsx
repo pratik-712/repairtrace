@@ -1,3 +1,4 @@
+
 import React, { useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
@@ -20,47 +21,51 @@ export default function App() {
   const [municipalityFilter, setMunicipalityFilter] = useState('ALL');
   const [toastBanner, setToastBanner] = useState(null);
 
+  // One shared language setting for the application.
+  const [language, setLanguage] = useState('en');
+
   const showToast = (message, tone = 'neutral') => {
     setToastBanner({ message, tone });
     setTimeout(() => setToastBanner(null), 5000);
   };
 
-  // Load Pune & PCMC incidents from Spring Boot on startup
   useEffect(() => {
     const fetchIncidents = async () => {
       try {
         const res = await fetch(API_BASE);
         if (!res.ok) throw new Error('Backend returned non-200');
+
         const data = await res.json();
         setIncidents(data);
         setBackendConnected(true);
       } catch (err) {
         console.warn('Spring Boot API unreachable, using local fallback:', err);
         setBackendConnected(false);
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) setIncidents(JSON.parse(saved));
+
+        try {
+          const saved = localStorage.getItem(STORAGE_KEY);
+          if (saved) setIncidents(JSON.parse(saved));
+        } catch (storageError) {
+          console.error('Could not load local fallback data:', storageError);
+        }
       }
     };
+
     fetchIncidents();
   }, []);
 
   const refreshFromBackend = async () => {
     const res = await fetch(API_BASE);
-    if (res.ok) {
-      const data = await res.json();
-      setIncidents(data);
-      setBackendConnected(true);
-    }
+    if (!res.ok) throw new Error('Could not refresh incidents from backend');
+
+    const data = await res.json();
+    setIncidents(data);
+    setBackendConnected(true);
+    return data;
   };
 
   const handleSubmitReport = async (payload) => {
     try {
-      const priorMatch = incidents.find(
-        (inc) =>
-          inc.location.trim().toLowerCase() ===
-          payload.location.trim().toLowerCase()
-      );
-
       const res = await fetch(`${API_BASE}/report`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -68,43 +73,54 @@ export default function App() {
       });
 
       if (!res.ok) throw new Error('Failed to submit report to Spring Boot');
-      const savedIncident = await res.json();
 
+      const savedIncident = await res.json();
       await refreshFromBackend();
+
       setSelectedIncidentId(savedIncident.id);
       setActiveTab('detail');
 
-      if (priorMatch) {
-        showToast(
-          `Spring Boot Spatial Match: Recurrence linked to ${savedIncident.municipality} asset ${savedIncident.id}!`,
-          'danger'
-        );
-      } else {
-        showToast(
-          `Spring Boot persisted permanent ${savedIncident.municipality} Incident ID ${savedIncident.id}.`,
-          'success'
-        );
-      }
+      showToast(
+        `Spring Boot saved incident ${savedIncident.id} for ${savedIncident.municipality}.`,
+        'success'
+      );
     } catch (err) {
       console.error(err);
-      showToast('Error reaching Spring Boot backend on port 8080.', 'danger');
+      showToast('Error reaching Spring Boot backend. Report was not confirmed.', 'danger');
     }
   };
 
-  const handleLogRepair = async (incidentId, { actor, notes, photoUrl }) => {
+  const handleLogRepair = async (
+    incidentId,
+    { actor, notes, photoUrl, beforePhotoUrl, afterPhotoUrl }
+  ) => {
     try {
       const res = await fetch(`${API_BASE}/${incidentId}/repairs`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actor, notes, photoUrl }),
+        body: JSON.stringify({
+          actor,
+          notes,
+          photoUrl,
+          beforePhotoUrl,
+          afterPhotoUrl,
+        }),
       });
-      if (!res.ok) throw new Error('Failed to record repair');
+
+      if (!res.ok) {
+        const message = await res.text();
+        throw new Error(message || 'Failed to record repair');
+      }
 
       await refreshFromBackend();
-      showToast(`Repair proof saved to database for ${incidentId}.`, 'success');
+
+      showToast(
+        `Repair evidence saved for ${incidentId}. Independent verification is pending.`,
+        'success'
+      );
     } catch (err) {
       console.error(err);
-      showToast('Failed to save repair to Spring Boot.', 'danger');
+      showToast('Failed to save repair evidence to Spring Boot.', 'danger');
     }
   };
 
@@ -115,13 +131,46 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ actor, notes, photoUrl }),
       });
+
       if (!res.ok) throw new Error('Failed to flag recurrence');
 
       await refreshFromBackend();
+
       showToast(`Recurrence persisted on ${incidentId}.`, 'danger');
     } catch (err) {
       console.error(err);
       showToast('Failed to flag recurrence in Spring Boot.', 'danger');
+    }
+  };
+
+  const handleVerifyRepair = async (incidentId, eventId, { actor, notes, photoUrl }) => {
+    try {
+      const res = await fetch(
+        `${API_BASE}/${incidentId}/repairs/${encodeURIComponent(eventId)}/verify`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ actor, notes, photoUrl }),
+        }
+      );
+
+      if (!res.ok) {
+        const message = await res.text();
+        throw new Error(message || 'Repair verification failed');
+      }
+
+      await refreshFromBackend();
+
+      showToast(
+        `Repair verification successfully recorded for ${incidentId}.`,
+        'success'
+      );
+    } catch (err) {
+      console.error(err);
+      showToast(
+        `Could not verify repair for ${incidentId}. ${err.message}`,
+        'danger'
+      );
     }
   };
 
@@ -134,12 +183,14 @@ export default function App() {
     try {
       const res = await fetch(`${API_BASE}/reset`, { method: 'POST' });
       if (!res.ok) throw new Error('Failed to reset database');
+
       const seeded = await res.json();
       setIncidents(seeded);
       setBackendConnected(true);
       setMunicipalityFilter('ALL');
       setActiveTab('dashboard');
       setSelectedIncidentId(null);
+
       showToast(
         'Spring Boot H2 database reset to initial Pune & PCMC demo records.',
         'neutral'
@@ -156,9 +207,18 @@ export default function App() {
       : incidents.filter((i) => i.municipality === municipalityFilter);
 
   const selectedIncident = incidents.find((i) => i.id === selectedIncidentId);
+
   const recurringCount = visibleByMunicipality.filter(
     (i) => i.status === 'Recurring'
   ).length;
+
+  const statusText = backendConnected
+    ? language === 'mr'
+      ? 'RepairTrace API जोडलेले · डेटाबेस कनेक्शन सक्रिय'
+      : 'RepairTrace API Connected · Database Connection Active'
+    : language === 'mr'
+    ? 'ऑफलाइन मोड · बॅकएंड उपलब्ध नाही — डेमो डेटा दाखवला जाऊ शकतो'
+    : 'Offline Mode · Backend unavailable — demo data may be shown';
 
   return (
     <div className="flex min-h-screen bg-[#0e1013] text-slate-100">
@@ -169,6 +229,8 @@ export default function App() {
           if (tab !== 'detail') setSelectedIncidentId(null);
         }}
         onResetDemo={handleResetDemo}
+        language={language}
+        setLanguage={setLanguage}
       />
 
       <div className="flex flex-1 flex-col overflow-x-hidden">
@@ -184,9 +246,10 @@ export default function App() {
             if (tab !== 'detail') setSelectedIncidentId(null);
           }}
           recurringCount={recurringCount}
+          language={language}
+          setLanguage={setLanguage}
         />
 
-        {/* Backend Connection Status Bar */}
         <div className="flex items-center justify-between border-b border-slate-800/60 bg-[#111419] px-5 py-1.5 text-[11px]">
           <div className="flex items-center gap-2">
             <span
@@ -194,11 +257,7 @@ export default function App() {
                 backendConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
               }`}
             />
-            <span className="font-medium text-slate-400">
-              {backendConnected
-              ? 'RepairTrace API Connected • Database Connection Active'
-              : 'Offline Mode • Backend unavailable — demo data may be shown'}
-            </span>
+            <span className="font-medium text-slate-400">{statusText}</span>
           </div>
         </div>
 
@@ -221,9 +280,10 @@ export default function App() {
         <main className="flex-1 p-5">
           {activeTab === 'dashboard' && (
             <Dashboard
-              incidents={visibleByMunicipality}
+              incidents={incidents}
               onSelectIncident={handleSelectIncident}
               municipalityFilter={municipalityFilter}
+              language={language}
             />
           )}
 
@@ -232,6 +292,7 @@ export default function App() {
               incidents={visibleByMunicipality}
               onSelectIncident={handleSelectIncident}
               externalSearch={searchQuery}
+              language={language}
             />
           )}
 
@@ -239,6 +300,7 @@ export default function App() {
             <ReportForm
               incidents={incidents}
               onSubmitReport={handleSubmitReport}
+              language={language}
             />
           )}
 
@@ -248,9 +310,15 @@ export default function App() {
               onBack={() => setActiveTab('dashboard')}
               onLogRepair={handleLogRepair}
               onLogRecurrence={handleLogRecurrence}
+              onVerifyRepair={handleVerifyRepair}
+              language={language}
+              setLanguage={setLanguage}
             />
           )}
-          {activeTab === 'ai' && <AIAssistant />}
+
+          {activeTab === 'ai' && (
+            <AIAssistant language={language} />
+          )}
         </main>
       </div>
     </div>

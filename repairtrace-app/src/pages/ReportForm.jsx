@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -11,25 +12,42 @@ import {
 } from 'lucide-react';
 import { PRESET_LOCATIONS, SAMPLE_PHOTOS } from '../data/initialIncidents';
 
+const MATCH_RADIUS_METERS = 40;
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
+
 function haversineMeters(lat1, lon1, lat2, lon2) {
-  if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return Infinity;
+  if (![lat1, lon1, lat2, lon2].every(Number.isFinite)) {
+    return Infinity;
+  }
+
   const R = 6371000;
   const toRad = (deg) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
   const dLon = toRad(lon2 - lon1);
+
   const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) *
       Math.cos(toRad(lat2)) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      Math.sin(dLon / 2) ** 2;
+
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-export default function ReportForm({ incidents, onSubmitReport }) {
+function normalize(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+export default function ReportForm({
+  incidents = [],
+  onSubmitReport,
+  language = 'en',
+}) {
+  const mr = language === 'mr';
+
   const [category, setCategory] = useState('Road Surface');
   const [selectedPreset, setSelectedPreset] = useState(
-    PRESET_LOCATIONS[0].label
+    PRESET_LOCATIONS[0]?.label || ''
   );
   const [customLocation, setCustomLocation] = useState('');
   const [customMunicipality, setCustomMunicipality] = useState('PMC');
@@ -38,6 +56,7 @@ export default function ReportForm({ incidents, onSubmitReport }) {
   const [photoPreview, setPhotoPreview] = useState(
     SAMPLE_PHOTOS.pothole_damage
   );
+  const [uploadError, setUploadError] = useState('');
 
   const activeLocation = useCustomLocation
     ? customLocation.trim()
@@ -47,26 +66,75 @@ export default function ReportForm({ incidents, onSubmitReport }) {
     ? PRESET_LOCATIONS.find((p) => p.label === selectedPreset)
     : null;
 
-  // Match by exact name OR within 40m Haversine radius
-  const matchedIncident = incidents.find((inc) => {
-    if (!activeLocation) return false;
-    const nameMatch =
-      inc.location.trim().toLowerCase() === activeLocation.toLowerCase();
-    const spatialMatch =
-      presetObj &&
-      haversineMeters(presetObj.lat, presetObj.lng, inc.lat, inc.lng) <= 40;
-    return nameMatch || spatialMatch;
-  });
+  const municipality = presetObj
+    ? presetObj.municipality
+    : customMunicipality;
+
+  // Mirror backend matching: same municipality + category,
+  // exact location first, then nearest valid GPS match within 40m.
+  const matchedIncident = useMemo(() => {
+    if (!activeLocation) return null;
+
+    const candidates = incidents.filter(
+      (incident) =>
+        normalize(incident.municipality) === normalize(municipality) &&
+        normalize(incident.category) === normalize(category)
+    );
+
+    const exactMatches = candidates.filter(
+      (incident) => normalize(incident.location) === normalize(activeLocation)
+    );
+
+    if (exactMatches.length > 0) {
+      if (!presetObj) return exactMatches[0];
+
+      return exactMatches
+        .map((incident) => ({
+          incident,
+          distance: haversineMeters(
+            presetObj.lat,
+            presetObj.lng,
+            Number(incident.lat),
+            Number(incident.lng)
+          ),
+        }))
+        .sort((a, b) => a.distance - b.distance)[0].incident;
+    }
+
+    if (!presetObj) return null;
+
+    return candidates
+      .map((incident) => ({
+        incident,
+        distance: haversineMeters(
+          presetObj.lat,
+          presetObj.lng,
+          Number(incident.lat),
+          Number(incident.lng)
+        ),
+      }))
+      .filter((item) => item.distance <= MATCH_RADIUS_METERS)
+      .sort((a, b) => a.distance - b.distance)[0]?.incident || null;
+  }, [incidents, activeLocation, municipality, category, presetObj]);
+
+  const categoryOptions = [
+    { value: 'Road Surface', label: mr ? 'रस्त्याची स्थिती' : 'Road Surface' },
+    { value: 'Water Infrastructure', label: mr ? 'पाणीपुरवठा पायाभूत सुविधा' : 'Water Infrastructure' },
+    { value: 'Street Lighting', label: mr ? 'पथदिवे' : 'Street Lighting' },
+    { value: 'Public Safety', label: mr ? 'सार्वजनिक सुरक्षा' : 'Public Safety' },
+  ];
 
   const handleQuickJudgeDemo = () => {
     const wakadPreset =
       PRESET_LOCATIONS.find((p) =>
         p.label.toLowerCase().includes('wakad')
       ) || PRESET_LOCATIONS[0];
+
     setUseCustomLocation(false);
     setSelectedPreset(wakadPreset.label);
     setCategory('Road Surface');
     setPhotoPreview(SAMPLE_PHOTOS.pothole_damage);
+    setUploadError('');
     setDescription(
       'Bitumen patch from previous repair washed out again after heavy traffic; deep pothole re-exposed near bridge approach.'
     );
@@ -75,18 +143,36 @@ export default function ReportForm({ incidents, onSubmitReport }) {
   const handleImageUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      setUploadError(
+        mr ? 'कृपया वैध प्रतिमा निवडा.' : 'Please select a valid image.'
+      );
+      e.target.value = '';
+      return;
+    }
+
+    if (file.size > MAX_IMAGE_SIZE) {
+      setUploadError(
+        mr ? 'प्रतिमेचा आकार 10 MB पेक्षा कमी असावा.' : 'Image must be smaller than 10 MB.'
+      );
+      e.target.value = '';
+      return;
+    }
+
+    setUploadError('');
+
     const reader = new FileReader();
-    reader.onloadend = () => {
-      setPhotoPreview(reader.result);
-    };
+    reader.onloadend = () => setPhotoPreview(reader.result);
     reader.readAsDataURL(file);
   };
 
-  const handleCategoryChange = (newCat) => {
-    setCategory(newCat);
-    if (newCat.includes('Lighting')) {
+  const handleCategoryChange = (newCategory) => {
+    setCategory(newCategory);
+
+    if (newCategory === 'Street Lighting') {
       setPhotoPreview(SAMPLE_PHOTOS.streetlight);
-    } else if (newCat.includes('Water')) {
+    } else if (newCategory === 'Water Infrastructure') {
       setPhotoPreview(SAMPLE_PHOTOS.water_leak);
     } else {
       setPhotoPreview(SAMPLE_PHOTOS.pothole_damage);
@@ -95,28 +181,24 @@ export default function ReportForm({ incidents, onSubmitReport }) {
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!activeLocation) return;
 
-    const defaultLat =
-      customMunicipality === 'PCMC'
-        ? 18.618 + (Math.random() - 0.5) * 0.04
-        : 18.525 + (Math.random() - 0.5) * 0.04;
-    const defaultLng =
-      customMunicipality === 'PCMC'
-        ? 73.785 + (Math.random() - 0.5) * 0.05
-        : 73.865 + (Math.random() - 0.5) * 0.05;
+    if (!activeLocation || !onSubmitReport) return;
 
-    const lat = presetObj ? presetObj.lat : Number(defaultLat.toFixed(4));
-    const lng = presetObj ? presetObj.lng : Number(defaultLng.toFixed(4));
+    // Preset locations have known coordinates.
+    // Custom addresses are not assigned fabricated GPS coordinates.
+    const lat = presetObj ? Number(presetObj.lat) : null;
+    const lng = presetObj ? Number(presetObj.lng) : null;
 
     onSubmitReport({
       category,
       location: activeLocation,
-      municipality: presetObj ? presetObj.municipality : customMunicipality,
+      municipality,
       zone: presetObj
         ? presetObj.zone
-        : `${customMunicipality} • Field Reported Ward`,
-      coords: presetObj ? presetObj.coords : `${lat}° N, ${lng}° E`,
+        : `${customMunicipality} - Field Reported Ward`,
+      coords: presetObj
+        ? presetObj.coords
+        : null,
       lat,
       lng,
       description:
@@ -126,16 +208,21 @@ export default function ReportForm({ incidents, onSubmitReport }) {
     });
   };
 
+  const heading = mr
+    ? 'पुणे आणि PCMC नागरिक तक्रार नोंदणी'
+    : 'Pune & PCMC Citizen Damage Intake';
+
   return (
     <div className="mx-auto max-w-3xl space-y-5">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-white">
-            Pune & PCMC Citizen Damage Intake
+            {heading}
           </h1>
           <p className="mt-1 text-xs text-slate-400">
-            Upload photographic evidence. RepairTrace checks 40m PMC & PCMC
-            spatial history before minting a new Asset ID.
+            {mr
+              ? 'फोटो पुरावा अपलोड करा. नवीन मालमत्ता क्रमांक देण्यापूर्वी RepairTrace संबंधित नोंदी तपासते.'
+              : 'Upload photographic evidence. RepairTrace checks municipality, category and 40m spatial history before creating a new Asset ID.'}
           </p>
         </div>
 
@@ -145,7 +232,7 @@ export default function ReportForm({ incidents, onSubmitReport }) {
           className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/15 px-3 py-2 text-xs font-bold text-amber-300 transition hover:bg-amber-400 hover:text-slate-950"
         >
           <Zap className="h-3.5 w-3.5" />
-          Auto-Fill Recurrence Test
+          {mr ? 'पुनरावृत्ती चाचणी भरा' : 'Auto-Fill Recurrence Test'}
         </button>
       </div>
 
@@ -158,22 +245,28 @@ export default function ReportForm({ incidents, onSubmitReport }) {
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-rose-300">
-                  40m Spatial Match: Prior Asset History Detected!
+                  {mr
+                    ? '40 मीटरमध्ये आधीची मालमत्ता आढळली!'
+                    : '40m Spatial Match: Prior Asset History Detected!'}
                 </span>
                 <span className="rounded bg-rose-500/20 px-2 py-0.5 font-mono text-xs font-bold text-rose-300">
                   {matchedIncident.municipality} • {matchedIncident.id}
                 </span>
               </div>
               <p className="text-xs leading-relaxed text-rose-200/90">
-                This exact junction already has{' '}
-                <strong>{matchedIncident.repairCount} logged repair(s)</strong>{' '}
-                and{' '}
-                <strong>
-                  {matchedIncident.recurrenceCount} prior recurrence(s)
-                </strong>
-                . Submitting links directly to{' '}
-                <strong>{matchedIncident.id}</strong> and flags a repeat failure
-                instead of creating a duplicate ticket.
+                {mr ? (
+                  <>
+                    या ठिकाणी <strong>{matchedIncident.repairCount || 0} दुरुस्ती नोंदी</strong> आणि{' '}
+                    <strong>{matchedIncident.recurrenceCount || 0} पुनरावृत्ती नोंदी</strong> आहेत.
+                    ही तक्रार <strong>{matchedIncident.id}</strong> शी जोडली जाईल.
+                  </>
+                ) : (
+                  <>
+                    This asset has <strong>{matchedIncident.repairCount || 0} logged repair(s)</strong> and{' '}
+                    <strong>{matchedIncident.recurrenceCount || 0} prior recurrence(s)</strong>.
+                    Submitting links the report to <strong>{matchedIncident.id}</strong>.
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -182,9 +275,12 @@ export default function ReportForm({ incidents, onSubmitReport }) {
         <div className="flex items-center gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-300">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
           <span>
-            <strong>New GPS Asset Coordinate:</strong> No prior incidents within
-            40m. Submitting will mint a permanent Incident ID and drop a live
-            pin on the Pune/PCMC map.
+            <strong>
+              {mr ? 'नवीन मालमत्ता स्थान:' : 'New Asset Location:'}
+            </strong>{' '}
+            {mr
+              ? 'समान नगरपालिका, प्रकार आणि 40 मीटर परिसरात जुळणारी नोंद आढळलेली नाही.'
+              : 'No matching incident was found for this municipality, category and location within 40m.'}
           </span>
         </div>
       )}
@@ -195,35 +291,30 @@ export default function ReportForm({ incidents, onSubmitReport }) {
       >
         <div>
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
-            1. Infrastructure Layer
+            {mr ? '1. पायाभूत सुविधा प्रकार' : '1. Infrastructure Layer'}
           </label>
           <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {[
-              'Road Surface',
-              'Water Infrastructure',
-              'Street Lighting',
-              'Public Safety',
-            ].map((type) => (
+            {categoryOptions.map((item) => (
               <button
                 type="button"
-                key={type}
-                onClick={() => handleCategoryChange(type)}
+                key={item.value}
+                onClick={() => handleCategoryChange(item.value)}
                 className={`rounded-lg border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
-                  category === type
+                  category === item.value
                     ? 'border-amber-400 bg-amber-400 text-slate-950'
                     : 'border-slate-800 bg-[#101318] text-slate-300 hover:border-slate-700'
                 }`}
               >
-                {type}
+                {item.label}
               </button>
             ))}
           </div>
         </div>
 
         <div>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
-              2. Pune / PCMC Location Pin
+              {mr ? '2. पुणे / PCMC ठिकाण' : '2. Pune / PCMC Location Pin'}
             </label>
             <button
               type="button"
@@ -231,8 +322,8 @@ export default function ReportForm({ incidents, onSubmitReport }) {
               className="text-xs font-semibold text-amber-400 hover:underline"
             >
               {useCustomLocation
-                ? 'Choose tracked Pune/PCMC corridor'
-                : '+ Enter custom Pune/PCMC address'}
+                ? mr ? 'नोंदणीकृत ठिकाण निवडा' : 'Choose tracked corridor'
+                : mr ? '+ स्वतःचा पत्ता लिहा' : '+ Enter custom address'}
             </button>
           </div>
 
@@ -243,6 +334,7 @@ export default function ReportForm({ incidents, onSubmitReport }) {
                 <select
                   value={selectedPreset}
                   onChange={(e) => setSelectedPreset(e.target.value)}
+                  required
                   className="w-full rounded-lg border border-slate-800 bg-[#101318] py-2.5 pl-10 pr-4 text-xs font-medium text-slate-100 focus:border-slate-600 focus:outline-none"
                 >
                   {PRESET_LOCATIONS.map((loc) => (
@@ -254,9 +346,9 @@ export default function ReportForm({ incidents, onSubmitReport }) {
               </div>
               <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
                 <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                Click <strong>Auto-Fill Recurrence Test</strong> above or select{' '}
-                <strong>Wakad Bridge Junction (Bhujbal Chowk)</strong> to
-                demonstrate live 40m recurrence linking.
+                {mr
+                  ? 'पुनरावृत्ती चाचणीसाठी वाकड ब्रिज जंक्शन निवडा.'
+                  : 'Select Wakad Bridge Junction (Bhujbal Chowk) to demonstrate recurrence linking.'}
               </p>
             </div>
           ) : (
@@ -274,40 +366,55 @@ export default function ReportForm({ incidents, onSubmitReport }) {
                 required
                 value={customLocation}
                 onChange={(e) => setCustomLocation(e.target.value)}
-                placeholder="e.g., Aundh IT Park Road / Akurdi Railway Station Chowk"
+                placeholder={
+                  mr
+                    ? 'उदा. औंध IT पार्क रोड / आकुर्डी रेल्वे स्टेशन चौक'
+                    : 'e.g., Aundh IT Park Road / Akurdi Railway Station Chowk'
+                }
                 className="flex-1 rounded-lg border border-slate-800 bg-[#101318] px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:border-slate-600 focus:outline-none"
               />
             </div>
+          )}
+          {useCustomLocation && (
+            <p className="mt-2 text-[11px] text-amber-300/80">
+              {mr
+                ? 'टीप: अचूक GPS निर्देशांक उपलब्ध नसल्यामुळे जवळच्या ठिकाणाची जुळवणी केली जाणार नाही. समान पत्त्याची नोंद तपासली जाईल.'
+                : 'Note: Without verified GPS coordinates, proximity matching is disabled for custom addresses. Exact-name matching is still performed.'}
+            </p>
           )}
         </div>
 
         <div>
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
-            3. Field Observation Notes
+            {mr ? '3. प्रत्यक्ष निरीक्षण' : '3. Field Observation Notes'}
           </label>
           <textarea
             rows={3}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe severity, traffic impact, or whether a previous PMC/PCMC patch has failed..."
+            placeholder={
+              mr
+                ? 'समस्येची तीव्रता, वाहतुकीवरील परिणाम किंवा पूर्वीची दुरुस्ती पुन्हा खराब झाली आहे का ते लिहा...'
+                : 'Describe severity, traffic impact, or whether a previous repair has failed...'
+            }
             className="mt-2 w-full rounded-lg border border-slate-800 bg-[#101318] p-3 text-xs text-slate-100 placeholder-slate-500 focus:border-slate-600 focus:outline-none"
           />
         </div>
 
         <div>
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
-            4. Photographic Evidence
+            {mr ? '4. छायाचित्र पुरावा' : '4. Photographic Evidence'}
           </label>
           <div className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-center">
             <img
               src={photoPreview}
-              alt="Evidence preview"
+              alt={mr ? 'पुरावा प्रतिमा' : 'Evidence preview'}
               className="h-24 w-36 rounded-lg border border-slate-700 object-cover"
             />
             <div className="space-y-2">
               <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700">
                 <Camera className="h-4 w-4 text-amber-400" />
-                Upload Local Image
+                {mr ? 'प्रतिमा अपलोड करा' : 'Upload Local Image'}
                 <input
                   type="file"
                   accept="image/*"
@@ -316,9 +423,13 @@ export default function ReportForm({ incidents, onSubmitReport }) {
                 />
               </label>
               <p className="text-[11px] text-slate-400">
-                Pre-loaded with sample photo for instant demo, or upload any
-                photo from your device.
+                {mr
+                  ? 'कमाल प्रतिमा आकार: 10 MB.'
+                  : 'Sample photo included. You can upload your own image (maximum 10 MB).'}
               </p>
+              {uploadError && (
+                <p className="text-[11px] text-rose-400">{uploadError}</p>
+              )}
             </div>
           </div>
         </div>
@@ -334,12 +445,14 @@ export default function ReportForm({ incidents, onSubmitReport }) {
           {matchedIncident ? (
             <>
               <AlertTriangle className="h-4 w-4" />
-              Link Recurrence Evidence to {matchedIncident.id}
+              {mr
+                ? `${matchedIncident.id} शी पुनरावृत्ती जोडा`
+                : `Link Recurrence Evidence to ${matchedIncident.id}`}
             </>
           ) : (
             <>
               <Send className="h-4 w-4" />
-              Mint Permanent Incident ID & Map Pin
+              {mr ? 'नवीन कायमस्वरूपी मालमत्ता नोंदवा' : 'Mint Permanent Incident ID & Map Pin'}
             </>
           )}
         </button>

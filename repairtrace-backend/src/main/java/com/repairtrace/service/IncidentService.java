@@ -1,3 +1,4 @@
+
 package com.repairtrace.service;
 
 import com.repairtrace.dto.LifecycleActionRequest;
@@ -9,12 +10,16 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 @Service
+@Transactional
 public class IncidentService {
+
+    private static final double MATCH_RADIUS_METERS = 40.0;
 
     private final IncidentRepository incidentRepository;
 
@@ -28,161 +33,393 @@ public class IncidentService {
 
     public Incident getIncidentById(String id) {
         return incidentRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Incident not found: " + id));
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Incident not found: " + id
+                ));
     }
 
-    /**
-     * Core Spatial & Location Deduplication Engine:
-     * Checks if the reported Pune/PCMC location already exists (or is within ~40 meters).
-     * If matched, appends a RECURRENCE event to the existing Permanent ID instead of creating a duplicate.
-     */
-    @Transactional
-    public Incident submitCitizenReport(ReportRequest req) {
-        String today = LocalDate.now().toString();
-        Optional<Incident> existingOpt = findSpatialOrLocationMatch(req.location(), req.lat(), req.lng());
+    // ---------------------------------------------------------
+    // CITIZEN REPORT + RECURRENCE MATCHING
+    // ---------------------------------------------------------
 
-        if (existingOpt.isPresent()) {
-            Incident existing = existingOpt.get();
-            int nextRecurrence = existing.getRecurrenceCount() + 1;
-            existing.setStatus("Recurring");
-            existing.setRecurrenceCount(nextRecurrence);
-            existing.setLastUpdated("Just now");
-            existing.setInsightFlag(
-                "Recurrence #" + nextRecurrence + " detected on " + today +
-                ". Location underwent " + existing.getRepairCount() + " repair(s) without lasting durability."
+    public Incident submitCitizenReport(ReportRequest req) {
+
+        if (req == null || req.location() == null
+                || req.location().isBlank()) {
+            throw new IllegalArgumentException(
+                    "Incident location is required."
+            );
+        }
+
+        String municipality = normalize(req.municipality());
+        String category = normalize(req.category());
+        String timestamp = Instant.now().toString();
+
+        Incident matchedIncident = findBestMatch(
+                req.location(),
+                req.lat(),
+                req.lng(),
+                municipality,
+                category
+        );
+
+        // Existing asset found: record recurrence.
+        if (matchedIncident != null) {
+
+            matchedIncident.setRecurrenceCount(
+                    matchedIncident.getRecurrenceCount() + 1
+            );
+
+            matchedIncident.setStatus("Recurring");
+            matchedIncident.setLastUpdated(timestamp);
+            matchedIncident.setInsightFlag(
+                    "Recurring infrastructure issue detected. "
+                    + "Review previous repair history."
             );
 
             TimelineEvent recurrenceEvent = new TimelineEvent(
-                "EV-" + UUID.randomUUID().toString().substring(0, 8),
-                "RECURRENCE",
-                "Recurrence #" + nextRecurrence + " Linked to " + existing.getId(),
-                today,
-                "Citizen Report (Backend Spatial Match)",
-                req.description(),
-                req.photoUrl()
+                    "EV-" + UUID.randomUUID(),
+                    "RECURRENCE",
+                    "Recurring issue reported",
+                    timestamp,
+                    "Citizen Report",
+                    req.description(),
+                    req.photoUrl()
             );
-            existing.addTimelineEvent(recurrenceEvent);
-            return incidentRepository.save(existing);
+
+            matchedIncident.addTimelineEvent(recurrenceEvent);
+
+            return incidentRepository.save(matchedIncident);
         }
 
-        // Otherwise mint a brand-new Permanent Incident ID
-        long nextNumber = 1042 + incidentRepository.count();
-        String newId = "RT-" + nextNumber;
-        String municipality = (req.municipality() != null && !req.municipality().isBlank())
-                ? req.municipality() : "PMC";
+        // No matching asset: create a new permanent asset record.
+        Incident incident = new Incident();
 
-        Incident created = new Incident();
-        created.setId(newId);
-        created.setMunicipality(municipality);
-        created.setCategory(req.category());
-        created.setTitle(req.category() + " Defect");
-        created.setLocation(req.location().trim());
-        created.setZone(req.zone() != null ? req.zone() : municipality + " • Field Reported Ward");
-        created.setCoords(req.coords() != null ? req.coords() : req.lat() + "° N, " + req.lng() + "° E");
-        created.setLat(req.lat() != null ? req.lat() : 18.5204);
-        created.setLng(req.lng() != null ? req.lng() : 73.8567);
-        created.setStatus("Open");
-        created.setRecurrenceCount(0);
-        created.setRepairCount(0);
-        created.setCreatedAt(today);
-        created.setLastUpdated("Just now");
-        created.setInsightFlag("Newly registered " + municipality + " asset defect. Awaiting initial field repair.");
-
-        TimelineEvent initialReport = new TimelineEvent(
-            "EV-" + UUID.randomUUID().toString().substring(0, 8),
-            "REPORT",
-            "Initial Citizen Damage Report",
-            today,
-            "Citizen Submission",
-            req.description(),
-            req.photoUrl()
+        incident.setId(generateAssetId());
+        incident.setMunicipality(
+                req.municipality() == null
+                        || req.municipality().isBlank()
+                        ? "PMC"
+                        : req.municipality().trim()
         );
-        created.addTimelineEvent(initialReport);
+        incident.setCategory(
+                req.category() == null
+                        || req.category().isBlank()
+                        ? "Other"
+                        : req.category().trim()
+        );
+        incident.setTitle(
+                req.category() == null
+                        || req.category().isBlank()
+                        ? "Infrastructure Issue"
+                        : req.category().trim()
+        );
+        incident.setLocation(req.location().trim());
+        incident.setZone(req.zone());
+        incident.setCoords(req.coords());
 
-        return incidentRepository.save(created);
-    }
+        // Never invent coordinates for reports without GPS data.
+        incident.setLat(req.lat());
+        incident.setLng(req.lng());
 
-    @Transactional
-    public Incident logRepair(String id, LifecycleActionRequest req) {
-        Incident incident = getIncidentById(id);
-        String today = LocalDate.now().toString();
-        int updatedRepairs = incident.getRepairCount() + 1;
+        incident.setStatus("Open");
+        incident.setRecurrenceCount(0);
+        incident.setRepairCount(0);
+        incident.setCreatedAt(LocalDate.now().toString());
+        incident.setLastUpdated(timestamp);
+        incident.setInsightFlag("New infrastructure issue reported.");
 
-        incident.setStatus("Repaired");
-        incident.setRepairCount(updatedRepairs);
-        incident.setLastUpdated("Just now");
-        incident.setInsightFlag(
-            incident.getRecurrenceCount() > 0
-                ? "Repair #" + updatedRepairs + " logged after " + incident.getRecurrenceCount() + " prior failure(s). Monitoring durability."
-                : "Repair #" + updatedRepairs + " completed on " + today + ". Holding steady."
+        TimelineEvent reportEvent = new TimelineEvent(
+                "EV-" + UUID.randomUUID(),
+                "REPORT",
+                "New citizen report submitted",
+                timestamp,
+                "Citizen Report",
+                req.description(),
+                req.photoUrl()
         );
 
-        TimelineEvent repairEvent = new TimelineEvent(
-            "EV-" + UUID.randomUUID().toString().substring(0, 8),
-            "REPAIR",
-            "Field Repair #" + updatedRepairs + " Recorded",
-            today,
-            req.actor(),
-            req.notes(),
-            req.photoUrl()
-        );
-        incident.addTimelineEvent(repairEvent);
+        incident.addTimelineEvent(reportEvent);
+
         return incidentRepository.save(incident);
     }
 
-    @Transactional
-    public Incident logRecurrence(String id, LifecycleActionRequest req) {
-        Incident incident = getIncidentById(id);
-        String today = LocalDate.now().toString();
-        int updatedRecurrence = incident.getRecurrenceCount() + 1;
+    // ---------------------------------------------------------
+    // REPAIR LOGGING — VERIFICATION PENDING
+    // ---------------------------------------------------------
+
+    public Incident logRepair(String id, LifecycleActionRequest req) {
+
+        Incident incident = incidentRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Incident not found: " + id
+                ));
+
+        if (req == null) {
+            throw new IllegalArgumentException(
+                    "Repair details are required."
+            );
+        }
+
+        String actor = req.actor() == null || req.actor().isBlank()
+                ? "Maintenance Team"
+                : req.actor().trim();
+
+        String notes = req.notes() == null || req.notes().isBlank()
+                ? "Repair work reported. Awaiting independent verification."
+                : req.notes().trim();
+
+        String timestamp = Instant.now().toString();
+
+        String afterPhoto = req.afterPhotoUrl() != null
+                && !req.afterPhotoUrl().isBlank()
+                ? req.afterPhotoUrl()
+                : req.photoUrl();
+
+        TimelineEvent repairEvent = new TimelineEvent(
+                "EV-" + UUID.randomUUID(),
+                "REPAIR",
+                "Repair work completed — verification pending",
+                timestamp,
+                actor,
+                notes,
+                afterPhoto
+        );
+
+        repairEvent.setVerificationStatus("PENDING");
+        repairEvent.setBeforePhotoUrl(req.beforePhotoUrl());
+        repairEvent.setAfterPhotoUrl(afterPhoto);
+
+        incident.addTimelineEvent(repairEvent);
+
+        // Count the reported repair, but do not mark it verified.
+        incident.setRepairCount(incident.getRepairCount() + 1);
+        incident.setStatus("Open");
+        incident.setLastUpdated(timestamp);
+        incident.setInsightFlag(
+                "Repair reported. Independent verification pending."
+        );
+
+        return incidentRepository.save(incident);
+    }
+
+    // ---------------------------------------------------------
+    // RECURRENCE LOGGING
+    // ---------------------------------------------------------
+
+    public Incident logRecurrence(
+            String id,
+            LifecycleActionRequest req
+    ) {
+
+        Incident incident = incidentRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Incident not found: " + id
+                ));
+
+        String actor = req == null
+                || req.actor() == null
+                || req.actor().isBlank()
+                ? "Monitoring System"
+                : req.actor().trim();
+
+        String notes = req == null
+                || req.notes() == null
+                || req.notes().isBlank()
+                ? "Infrastructure issue reported again."
+                : req.notes().trim();
+
+        String timestamp = Instant.now().toString();
+
+        incident.setRecurrenceCount(
+                incident.getRecurrenceCount() + 1
+        );
 
         incident.setStatus("Recurring");
-        incident.setRecurrenceCount(updatedRecurrence);
-        incident.setLastUpdated("Just now");
+        incident.setLastUpdated(timestamp);
         incident.setInsightFlag(
-            "Repeat failure #" + updatedRecurrence + " logged on " + today + ". Structural root-cause inspection required."
+                "Recurring issue detected. Previous repair history "
+                + "should be reviewed."
         );
 
         TimelineEvent recurrenceEvent = new TimelineEvent(
-            "EV-" + UUID.randomUUID().toString().substring(0, 8),
-            "RECURRENCE",
-            "Recurrence #" + updatedRecurrence + " Verified",
-            today,
-            req.actor(),
-            req.notes(),
-            req.photoUrl()
+                "EV-" + UUID.randomUUID(),
+                "RECURRENCE",
+                "Recurring infrastructure issue detected",
+                timestamp,
+                actor,
+                notes,
+                req == null ? null : req.photoUrl()
         );
+
         incident.addTimelineEvent(recurrenceEvent);
+
         return incidentRepository.save(incident);
     }
 
-    private Optional<Incident> findSpatialOrLocationMatch(String location, Double lat, Double lng) {
-        if (location != null && !location.isBlank()) {
-            Optional<Incident> exactNameMatch = incidentRepository.findByLocationIgnoreCase(location.trim());
-            if (exactNameMatch.isPresent()) {
-                return exactNameMatch;
+    // ---------------------------------------------------------
+    // BEST MATCH: MUNICIPALITY + CATEGORY + LOCATION
+    // ---------------------------------------------------------
+
+    private Incident findBestMatch(
+            String location,
+            Double latitude,
+            Double longitude,
+            String municipality,
+            String category
+    ) {
+
+        List<Incident> candidates = incidentRepository.findAll()
+                .stream()
+                .filter(incident ->
+                        normalize(incident.getMunicipality())
+                                .equals(municipality)
+                )
+                .filter(incident ->
+                        normalize(incident.getCategory())
+                                .equals(category)
+                )
+                .toList();
+
+        // First check exact location-name matches.
+        List<Incident> exactMatches = candidates.stream()
+                .filter(incident ->
+                        incident.getLocation() != null
+                                && incident.getLocation().trim()
+                                .equalsIgnoreCase(location.trim())
+                )
+                .toList();
+
+        if (!exactMatches.isEmpty()) {
+
+            // If GPS is available, select the nearest exact-name match.
+            if (isValidCoordinates(latitude, longitude)) {
+                return exactMatches.stream()
+                        .filter(incident ->
+                                isValidCoordinates(
+                                        incident.getLat(),
+                                        incident.getLng()
+                                )
+                        )
+                        .min(Comparator.comparingDouble(incident ->
+                                haversineMeters(
+                                        latitude,
+                                        longitude,
+                                        incident.getLat(),
+                                        incident.getLng()
+                                )
+                        ))
+                        .orElse(exactMatches.get(0));
             }
+
+            return exactMatches.get(0);
         }
-        // Haversine proximity check (within 40 meters)
-        if (lat != null && lng != null) {
-            for (Incident inc : incidentRepository.findAll()) {
-                if (inc.getLat() != null && inc.getLng() != null) {
-                    if (haversineMeters(lat, lng, inc.getLat(), inc.getLng()) <= 40.0) {
-                        return Optional.of(inc);
-                    }
-                }
-            }
+
+        // Without GPS coordinates, do not guess a spatial match.
+        if (!isValidCoordinates(latitude, longitude)) {
+            return null;
         }
-        return Optional.empty();
+
+        // Find the nearest compatible asset within 40 metres.
+        return candidates.stream()
+                .filter(incident ->
+                        isValidCoordinates(
+                                incident.getLat(),
+                                incident.getLng()
+                        )
+                )
+                .map(incident -> new MatchCandidate(
+                        incident,
+                        haversineMeters(
+                                latitude,
+                                longitude,
+                                incident.getLat(),
+                                incident.getLng()
+                        )
+                ))
+                .filter(candidate ->
+                        candidate.distanceMeters() <= MATCH_RADIUS_METERS
+                )
+                .min(Comparator.comparingDouble(
+                        MatchCandidate::distanceMeters
+                ))
+                .map(MatchCandidate::incident)
+                .orElse(null);
     }
 
-    private double haversineMeters(double lat1, double lon1, double lat2, double lon2) {
-        final double R = 6371000.0;
-        double dLat = Math.toRadians(lat2 - lat1);
-        double dLon = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
-                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
-                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    // ---------------------------------------------------------
+    // SAFE PERMANENT ASSET ID GENERATION
+    // ---------------------------------------------------------
+
+    private String generateAssetId() {
+
+        String id;
+
+        do {
+            String uniquePart = UUID.randomUUID()
+                    .toString()
+                    .replace("-", "")
+                    .substring(0, 8)
+                    .toUpperCase();
+
+            id = "RT-" + uniquePart;
+
+        } while (incidentRepository.existsById(id));
+
+        return id;
+    }
+
+    // ---------------------------------------------------------
+    // DISTANCE + VALIDATION HELPERS
+    // ---------------------------------------------------------
+
+    private boolean isValidCoordinates(Double latitude, Double longitude) {
+        return latitude != null
+                && longitude != null
+                && Double.isFinite(latitude)
+                && Double.isFinite(longitude)
+                && latitude >= -90
+                && latitude <= 90
+                && longitude >= -180
+                && longitude <= 180;
+    }
+
+    private double haversineMeters(
+            double lat1,
+            double lon1,
+            double lat2,
+            double lon2
+    ) {
+
+        final double earthRadius = 6_371_000;
+
+        double latDistance = Math.toRadians(lat2 - lat1);
+        double lonDistance = Math.toRadians(lon2 - lon1);
+
+        double a = Math.sin(latDistance / 2)
+                * Math.sin(latDistance / 2)
+                + Math.cos(Math.toRadians(lat1))
+                * Math.cos(Math.toRadians(lat2))
+                * Math.sin(lonDistance / 2)
+                * Math.sin(lonDistance / 2);
+
+        double c = 2 * Math.atan2(
+                Math.sqrt(a),
+                Math.sqrt(1 - a)
+        );
+
+        return earthRadius * c;
+    }
+
+    private String normalize(String value) {
+        return value == null
+                ? ""
+                : value.trim().toLowerCase();
+    }
+
+    private record MatchCandidate(
+            Incident incident,
+            double distanceMeters
+    ) {
     }
 }
